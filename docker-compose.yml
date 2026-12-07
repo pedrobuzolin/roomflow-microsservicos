@@ -9,6 +9,9 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db-usuarios:5432/roomflow_usuarios
       SPRING_DATASOURCE_USERNAME: ${DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_SENHA: ${ADMIN_SENHA}
     depends_on:
       db-usuarios:
         condition: service_healthy
@@ -40,6 +43,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db-salas:5432/roomflow_salas
       SPRING_DATASOURCE_USERNAME: ${DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
     depends_on:
       db-salas:
         condition: service_healthy
@@ -71,6 +75,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db-reservas:5432/roomflow_reservas
       SPRING_DATASOURCE_USERNAME: ${DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
       # Dentro da rede do compose, o nome do serviço é o endereço.
       USUARIOS_URL: http://usuarios:8082
       SALAS_URL: http://salas:8083
