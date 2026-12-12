@@ -2,23 +2,35 @@
 
 API de reserva de salas, migrada de um [monólito](https://github.com/pedrobuzolin/roomflow) para uma arquitetura de microsserviços com Java e Spring Boot. Cada serviço tem seu próprio repositório e seu próprio banco, e este repositório central reúne todos como submódulos e sobe o conjunto com um único comando.
 
+A API é protegida com **Spring Security e JWT**, com perfis `ADMIN` e `USER`, regra de "dono do recurso" e login por senha ou com **GitHub (OAuth2)**.
+
 ## Arquitetura
 
 ```mermaid
 flowchart LR
-    Cliente([Cliente]) --> Reservas
-    Cliente --> Salas
-    Cliente --> Usuarios
-    Reservas["reservas-ms :8084"] -->|HTTP| Salas["salas-ms :8083"]
-    Reservas -->|HTTP| Usuarios["usuarios-ms :8082"]
-    Reservas --> DBR[(roomflow_reservas)]
-    Salas --> DBS[(roomflow_salas)]
-    Usuarios --> DBU[(roomflow_usuarios)]
+    Cliente([Cliente])
+    GitHub([GitHub])
+    Usuarios["usuarios-ms :8082<br/>emite o JWT"]
+    Salas["salas-ms :8083"]
+    Reservas["reservas-ms :8084"]
+    DBU[(roomflow_usuarios)]
+    DBS[(roomflow_salas)]
+    DBR[(roomflow_reservas)]
+
+    Cliente -->|"login (senha ou GitHub)"| Usuarios
+    Usuarios <-->|OAuth2| GitHub
+    Cliente -->|JWT| Salas
+    Cliente -->|JWT| Reservas
+    Reservas -->|"HTTP + JWT repassado"| Salas
+    Reservas -->|"HTTP + JWT repassado"| Usuarios
+    Usuarios --> DBU
+    Salas --> DBS
+    Reservas --> DBR
 ```
 
 | Serviço | Responsabilidade | Repositório | Porta | Banco (porta no host) |
 |---|---|---|---|---|
-| usuarios-ms | Cadastro e anonimização de usuários | [roomflow-usuarios-ms](https://github.com/pedrobuzolin/roomflow-usuarios-ms) | 8082 | `roomflow_usuarios` (5433) |
+| usuarios-ms | Cadastro e anonimização de usuários, login (senha e GitHub) e emissão do JWT | [roomflow-usuarios-ms](https://github.com/pedrobuzolin/roomflow-usuarios-ms) | 8082 | `roomflow_usuarios` (5433) |
 | salas-ms | Cadastro, ativação e desativação de salas | [roomflow-salas-ms](https://github.com/pedrobuzolin/roomflow-salas-ms) | 8083 | `roomflow_salas` (5434) |
 | reservas-ms | Reservas, cancelamento e salas disponíveis | [roomflow-reservas-ms](https://github.com/pedrobuzolin/roomflow-reservas-ms) | 8084 | `roomflow_reservas` (5435) |
 
@@ -26,41 +38,142 @@ Portas reservadas para as próximas etapas: gateway 8080 e Eureka 8081.
 
 ## Tecnologias
 
-Java 26 · Spring Boot 4.1 · Spring Data JPA · Flyway · PostgreSQL 17 · OpenFeign · Docker e Docker Compose · JUnit 5 e Mockito
+Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · Docker e Docker Compose · JUnit 5 e Mockito
 
 ## Como rodar
 
 Requisitos: Docker e Docker Compose.
 
+### 1. Clonar o repositório
+
 ```bash
 git clone --recurse-submodules https://github.com/pedrobuzolin/roomflow-microsservicos.git
 cd roomflow-microsservicos
-cp .env.example .env        # ajuste DB_USER e DB_PASSWORD, se quiser
-docker compose up --build
 ```
 
 Se clonou sem `--recurse-submodules`, rode `git submodule update --init`.
 
-Ao subir, o Flyway cria as tabelas de cada banco automaticamente. Para encerrar: `docker compose down` (acrescente `-v` para apagar os dados).
+### 2. Definir as variáveis de ambiente
+
+As configurações sensíveis (senhas, segredo do JWT e credenciais do GitHub) não ficam no repositório. Defina-as como **variáveis de ambiente do sistema**: o Docker Compose as lê do ambiente do terminal em que você roda o comando.
+
+**Windows (PowerShell)**
+
+```powershell
+setx DB_USER "roomflow"
+setx DB_PASSWORD "troque-esta-senha"
+setx JWT_SECRET "troque-por-um-segredo-com-no-minimo-32-caracteres"
+setx ADMIN_EMAIL "admin@roomflow.local"
+setx ADMIN_SENHA "troque-a-senha-do-admin"
+
+# opcionais (login com GitHub)
+setx ROOMFLOW_GITHUB_CLIENT_ID "seu-client-id"
+setx ROOMFLOW_GITHUB_CLIENT_SECRET "seu-client-secret"
+```
+
+O `setx` só vale para terminais abertos **depois** dele, então feche e abra o PowerShell antes de continuar. Para valer apenas no terminal atual, use `$env:JWT_SECRET = "valor"`. Também é possível cadastrar pelo painel *Editar as variáveis de ambiente do sistema*.
+
+Para gerar um `JWT_SECRET` aleatório no PowerShell:
+
+```powershell
+$b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+```
+
+**Linux e macOS** (valem só para o terminal atual)
+
+```bash
+export DB_USER=roomflow
+export DB_PASSWORD=troque-esta-senha
+export JWT_SECRET=$(openssl rand -base64 48)
+export ADMIN_EMAIL=admin@roomflow.local
+export ADMIN_SENHA=troque-a-senha-do-admin
+
+# opcionais (login com GitHub)
+export ROOMFLOW_GITHUB_CLIENT_ID=seu-client-id
+export ROOMFLOW_GITHUB_CLIENT_SECRET=seu-client-secret
+```
+
+### 3. Subir os serviços
+
+```bash
+docker compose up --build
+```
+
+Ao subir, o Flyway cria as tabelas de cada banco e o usuarios-ms cria o primeiro administrador. Para encerrar: `docker compose down` (acrescente `-v` para apagar os dados).
+
+### Referência das variáveis
+
+Os nomes precisam ser exatamente estes. Um nome diferente não é encontrado: o serviço usa o valor padrão ou falha na subida.
+
+| Variável | Usada por | Descrição |
+|---|---|---|
+| `DB_USER`, `DB_PASSWORD` | os três serviços e os bancos | Credenciais do PostgreSQL |
+| `JWT_SECRET` | os três serviços | Segredo de assinatura do JWT. Mínimo de 32 caracteres e **idêntico nos três serviços**. Gere um com `openssl rand -base64 48` |
+| `ADMIN_EMAIL`, `ADMIN_SENHA` | usuarios-ms | Primeiro administrador, criado na subida se ainda não existir. Sem elas, nenhum admin é criado |
+| `ROOMFLOW_GITHUB_CLIENT_ID`, `ROOMFLOW_GITHUB_CLIENT_SECRET` | usuarios-ms | Credenciais do OAuth App do GitHub. Opcionais: sem elas, só o login com GitHub fica indisponível |
+
+## Autenticação e autorização
+
+O **usuarios-ms é o único emissor de tokens**. Salas e reservas só validam o token recebido, sem consultar o usuarios-ms e sem guardar sessão (*stateless*).
+
+- **Token:** JWT assinado com HS256, emissor `usuarios-ms`, validade de 60 minutos. O `sub` é o id do usuário e a claim `perfil` é `ADMIN` ou `USER`.
+- **Login por senha:** `POST /api/v1/auth/login` devolve `{"accessToken": "...", "tokenType": "Bearer", "expiresIn": 3600}`. As senhas são gravadas com BCrypt.
+- **Login com GitHub:** devolve o mesmo token (veja a seção seguinte).
+- **Perfis:** `POST /api/v1/usuarios` cria sempre um `USER`. O `ADMIN` vem do `ADMIN_EMAIL` e `ADMIN_SENHA` na primeira subida.
+- **Chamadas entre serviços:** o reservas-ms repassa o token de quem chamou ao usuarios-ms e ao salas-ms, que aplicam as mesmas regras.
+
+### Quem pode o quê
+
+| Serviço | Rota | Acesso |
+|---|---|---|
+| usuarios-ms | `POST /api/v1/auth/login`, `POST /api/v1/usuarios` | Público |
+| usuarios-ms | `GET /api/v1/usuarios` | ADMIN |
+| usuarios-ms | `GET`, `PUT` e `DELETE /api/v1/usuarios/{id}` | ADMIN ou o próprio usuário |
+| salas-ms | `GET /api/v1/salas` e `GET /api/v1/salas/{id}` | Qualquer usuário autenticado |
+| salas-ms | Criar, editar, ativar e desativar | ADMIN |
+| reservas-ms | `POST /api/v1/reservas` | ADMIN, ou USER reservando para si mesmo (`usuarioId` igual ao `sub` do token) |
+| reservas-ms | `GET /{id}` e `PATCH /cancelar/{id}` | ADMIN ou dono da reserva |
+| reservas-ms | `GET /salas-disponiveis` | Qualquer usuário autenticado |
+| reservas-ms | `GET /`, `/ativas` e `/periodo` | ADMIN |
+
+Sem token, ou com token inválido ou expirado, a resposta é **401**. Com token válido e sem permissão, **403**.
+
+## Login com GitHub (OAuth2)
+
+1. No GitHub, abra *Settings → Developer settings → OAuth Apps → New OAuth App*.
+2. Em *Homepage URL* use `http://localhost:8082` e em *Authorization callback URL* use `http://localhost:8082/login/oauth2/code/github`.
+3. Copie o *Client ID*, gere um *Client secret* (ele só aparece uma vez) e defina ambos como variáveis de ambiente, com os nomes `ROOMFLOW_GITHUB_CLIENT_ID` e `ROOMFLOW_GITHUB_CLIENT_SECRET`. Depois reabra o terminal e rode `docker compose up -d` para o usuarios-ms receber os valores.
+4. Com os serviços no ar, abra `http://localhost:8082/oauth2/authorization/github` no navegador (use `localhost`, e não `127.0.0.1`, para a sessão do OAuth acompanhar o retorno).
+
+Depois de autorizar, o navegador recebe o JSON com o token da aplicação. No primeiro acesso o usuário é criado como `USER`, identificado pelo `id` da conta GitHub, com nome do perfil (ou o *login*, se não houver nome) e e-mail `{id}+{login}@users.noreply.github.com`. O GitHub só prova a identidade: quem emite o token continua sendo o usuarios-ms, então salas e reservas não precisam saber que o login veio do GitHub.
 
 ## Exemplo de uso
 
 ```bash
-# 1. criar um usuário e uma sala
-curl -X POST localhost:8082/api/v1/usuarios -H "Content-Type: application/json" \
-  -d '{"nome":"Maria","email":"maria@email.com"}'
-curl -X POST localhost:8083/api/v1/salas -H "Content-Type: application/json" \
-  -d '{"nome":"Sala Azul","capacidade":20}'
+# 1. entrar como administrador (ADMIN_EMAIL e ADMIN_SENHA que você definiu)
+ADMIN_TOKEN=$(curl -s -X POST localhost:8082/api/v1/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"admin@roomflow.local","senha":"troque-a-senha-do-admin"}' | jq -r .accessToken)
 
-# 2. reservar (usa os ids retornados nos passos anteriores)
-curl -X POST localhost:8084/api/v1/reservas -H "Content-Type: application/json" \
-  -d '{"salaId":1,"usuarioId":1,"dataInicio":"2030-01-10T09:00:00","dataFim":"2030-01-10T10:00:00"}'
+# 2. o admin cria uma sala
+curl -X POST localhost:8083/api/v1/salas -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{"nome":"Sala Azul","capacidade":20}'
 
-# 3. repetir o mesmo período devolve 409 (sala já reservada)
+# 3. uma pessoa se cadastra (rota pública) e faz login. O id vem no header Location
+curl -i -X POST localhost:8082/api/v1/usuarios -H "Content-Type: application/json" \
+  -d '{"nome":"Maria","email":"maria@email.com","senha":"senha-da-maria"}'
+USER_TOKEN=$(curl -s -X POST localhost:8082/api/v1/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"maria@email.com","senha":"senha-da-maria"}' | jq -r .accessToken)
 
-# 4. consultar salas disponíveis em um período
-curl "localhost:8084/api/v1/reservas/salas-disponiveis?dataInicio=2030-01-10T09:00:00&dataFim=2030-01-10T10:00:00"
+# 4. Maria reserva para si mesma (troque usuarioId pelo id do passo 3)
+curl -X POST localhost:8084/api/v1/reservas -H "Authorization: Bearer $USER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"salaId":1,"usuarioId":2,"dataInicio":"2030-01-10T09:00:00","dataFim":"2030-01-10T10:00:00"}'
+
+# 5. repetir o mesmo período devolve 409. Reservar para outro usuarioId, ou criar sala
+#    com o token da Maria, devolve 403. Sem o header Authorization, 401.
 ```
+
+Sem o `jq`, copie o valor de `accessToken` da resposta do login. Os comandos estão em sintaxe bash: no Windows, rode-os no Git Bash ou no WSL, ou monte as mesmas requisições em um cliente como Postman ou Insomnia.
 
 Erros seguem o padrão `ProblemDetail` (RFC 9457):
 
@@ -78,6 +191,8 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 | Status | Quando |
 |---|---|
 | 400 | Dados inválidos, sala inativa, período invertido |
+| 401 | Token ausente, inválido ou expirado, ou credenciais de login incorretas |
+| 403 | Token válido, mas sem permissão (perfil ou dono do recurso) |
 | 404 | Recurso inexistente (inclusive usuário inativo) |
 | 409 | Conflito: sala já reservada no período, e-mail duplicado, cancelamento inválido |
 | 503 | Um serviço necessário (usuarios-ms ou salas-ms) não respondeu |
@@ -92,23 +207,35 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 | Criar reserva | Valida usuário e sala por HTTP síncrono. Usuário: 200 ativo, 404 inexistente ou inativo. Sala: 200 com o campo `ativa`, e o reservas-ms responde 400 se estiver inativa. | Reservas só precisam do estado atual. A sala inativa é uma regra da *operação de reservar*, então o 400 nasce no reservas-ms, não no salas-ms. |
 | Desativar sala ou usuário | Pode ser feito com reserva em andamento (ela segue até o fim). Reservas futuras serão canceladas por evento (etapa de mensageria). Reativar não restaura reservas canceladas. | Não bloqueia a operação do dono do dado. A consistência entre serviços é eventual, via eventos. |
 | Usuário removido | É anonimizado (e-mail e nome substituídos, inativo) em vez de apagado, e passa a responder 404. | Preserva o histórico das reservas e atende a motivação de proteção de dados (LGPD). |
+| Quem emite o token | Só o usuarios-ms. Salas e reservas são *resource servers* que validam assinatura, emissor e validade. | Um único ponto conhece as credenciais, e os outros serviços continuam sem estado e sem depender do usuarios-ms para cada requisição. |
+| Assinatura do JWT | HS256 com segredo compartilhado (`JWT_SECRET`), exigido com pelo menos 32 caracteres. | É o mais simples para um projeto com três serviços. Veja as limitações abaixo. |
+| Papel e dono | Regra que depende só do papel fica na rota (salas-ms, em `SecurityConfig`). Regra que depende do dado ("o dono da reserva") fica no método, com `@PreAuthorize`. | Quem deve acessar o quê fica junto do código que conhece o dado. |
+| Repasse do token | Um `RequestInterceptor` do Feign copia o `Authorization` de quem chamou o reservas-ms. | Os serviços chamados sabem **quem** está pedindo e aplicam as próprias regras, sem confiar cegamente no reservas-ms. |
+| Duas cadeias de filtros | O usuarios-ms tem uma cadeia só para `/oauth2/**` e `/login/oauth2/**` (com sessão curta, necessária para o `state` do OAuth2) e outra *stateless* para a API. | O fluxo OAuth2 precisa de sessão, e o restante da API não. A sessão é invalidada assim que o token é emitido. |
+| CSRF | Desligado nas cadeias da API. | A API autentica por header `Authorization` e não por cookie, então não há ataque CSRF a prevenir. |
+| Identidade do GitHub | O usuário é identificado pelo `github_id` (único), e não pelo e-mail. | O e-mail do GitHub pode ser privado ou mudar. O id é estável. |
 | Versionamento | Rotas em `/api/v1` em todos os serviços. A evolução do projeto fica nas tags deste repositório. | O número na URL versiona o contrato da API, e não o projeto. |
-| Erros | `GlobalExceptionHandler` por serviço, com `ProblemDetail` e três tipos de erro (validação, não encontrado, conflito). | Respostas de erro iguais em todos os serviços. |
+| Erros | `GlobalExceptionHandler` por serviço, com `ProblemDetail`. Os 401 e 403 do Spring Security passam pelo mesmo handler. | Respostas de erro iguais em todos os serviços, inclusive as de segurança. |
 | Comunicação entre serviços | URLs configuráveis por variável de ambiente (`USUARIOS_URL`, `SALAS_URL`) e timeouts de 2s para conexão e 3s para leitura. | Descoberta de serviços (Eureka) e gateway entram depois, sem mudar o código de negócio. |
 
 ## Limitações conhecidas
 
 - Desativar uma sala ou um usuário ainda **não cancela** as reservas futuras dele. Isso depende da etapa de mensageria.
-- Não há autenticação nem autorização ainda.
+- O segredo do JWT é simétrico e compartilhado: qualquer serviço que o conheça conseguiria assinar tokens. Com chave assimétrica (RS256), só o usuarios-ms assinaria e os outros apenas verificariam.
+- Não há *refresh token* nem *logout*. O token vale 60 minutos e não pode ser revogado, inclusive se o usuário for anonimizado nesse intervalo.
+- Não há limite de tentativas no login (*rate limit*).
+- O login com GitHub responde com o JSON do token, apenas para demonstração. Com um front-end, o token seguiria por redirecionamento.
+- Não há vínculo entre a conta de senha e a conta GitHub da mesma pessoa. Quem entra pelos dois caminhos tem dois usuários.
+- A anonimização troca nome e e-mail, mas mantém `senha_hash` e `github_id` no registro. O usuário inativo não consegue mais entrar.
 - Se usuarios-ms ou salas-ms estiver fora do ar, criar reserva responde 503. Não há retry nem *circuit breaker*.
 - A lista de salas disponíveis é paginada em memória no reservas-ms, porque a lista de salas vem de outro serviço. Atende bem a volumes pequenos.
 - A sobreposição de horários é validada na constraint do banco. Ainda não há teste automatizado contra um PostgreSQL real.
 
 ## Roadmap
 
-- [x] **Etapa 1:** três microsserviços com banco próprio, REST, comunicação síncrona e Docker Compose
-- [ ] **Etapa 2:** Spring Security com perfis ADMIN e USER
-- [ ] **Etapa 3:** autenticação externa (login com GitHub ou Google, ou 2FA)
+- [x] **Etapa 1** (`v1.0.0`): três microsserviços com banco próprio, REST, comunicação síncrona e Docker Compose
+- [x] **Etapa 2** (`v2.0.0`): Spring Security com perfis ADMIN e USER, JWT e regra de dono
+- [x] **Etapa 3** (`v2.0.0`): autenticação externa com login pelo GitHub
 - [ ] **Etapa 4:** mensageria: evento `ReservaCriada` (RabbitMQ) e `ReservaRegistrada` (Kafka), com idempotência por `eventId`
 - [ ] **Etapa 5:** testes de integração com Testcontainers
 - [ ] **Etapa 6:** documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
@@ -116,7 +243,7 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 
 ## Testes
 
-Cada serviço tem testes unitários (JUnit 5 e Mockito) e testes de controller (`@WebMvcTest`). Dentro da pasta do serviço:
+Cada serviço tem testes unitários (JUnit 5 e Mockito) e testes de controller (`@WebMvcTest`, com tokens simulados). Dentro da pasta do serviço:
 
 ```bash
 ./mvnw test
