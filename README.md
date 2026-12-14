@@ -2,7 +2,7 @@
 
 API de reserva de salas, migrada de um [monólito](https://github.com/pedrobuzolin/roomflow) para uma arquitetura de microsserviços com Java e Spring Boot. Cada serviço tem seu próprio repositório e seu próprio banco, e este repositório central reúne todos como submódulos e sobe o conjunto com um único comando.
 
-A API é protegida com **Spring Security e JWT**, com perfis `ADMIN` e `USER`, regra de "dono do recurso" e login por senha ou com **GitHub (OAuth2)**.
+A API é protegida com **Spring Security e JWT**, com perfis `ADMIN` e `USER`, regra de "dono do recurso" e login por senha ou com **GitHub (OAuth2)**. A criação de reservas publica **eventos assíncronos** no **RabbitMQ** e no **Kafka**, consumidos por um serviço próprio com idempotência por `eventId`.
 
 ## Arquitetura
 
@@ -13,9 +13,13 @@ flowchart LR
     Usuarios["usuarios-ms :8082<br/>emite o JWT"]
     Salas["salas-ms :8083"]
     Reservas["reservas-ms :8084"]
+    Notif["notificacoes-ms"]
+    Rabbit{{RabbitMQ}}
+    Kafka{{Kafka}}
     DBU[(roomflow_usuarios)]
     DBS[(roomflow_salas)]
     DBR[(roomflow_reservas)]
+    DBN[(roomflow_notificacoes)]
 
     Cliente -->|"login (senha ou GitHub)"| Usuarios
     Usuarios <-->|OAuth2| GitHub
@@ -23,22 +27,28 @@ flowchart LR
     Cliente -->|JWT| Reservas
     Reservas -->|"HTTP + JWT repassado"| Salas
     Reservas -->|"HTTP + JWT repassado"| Usuarios
+    Reservas -->|ReservaCriada| Rabbit
+    Reservas -->|ReservaRegistrada| Kafka
+    Rabbit --> Notif
+    Kafka --> Notif
     Usuarios --> DBU
     Salas --> DBS
     Reservas --> DBR
+    Notif --> DBN
 ```
 
 | Serviço | Responsabilidade | Repositório | Porta | Banco (porta no host) |
 |---|---|---|---|---|
 | usuarios-ms | Cadastro e anonimização de usuários, login (senha e GitHub) e emissão do JWT | [roomflow-usuarios-ms](https://github.com/pedrobuzolin/roomflow-usuarios-ms) | 8082 | `roomflow_usuarios` (5433) |
 | salas-ms | Cadastro, ativação e desativação de salas | [roomflow-salas-ms](https://github.com/pedrobuzolin/roomflow-salas-ms) | 8083 | `roomflow_salas` (5434) |
-| reservas-ms | Reservas, cancelamento e salas disponíveis | [roomflow-reservas-ms](https://github.com/pedrobuzolin/roomflow-reservas-ms) | 8084 | `roomflow_reservas` (5435) |
+| reservas-ms | Reservas, cancelamento, salas disponíveis e publicação dos eventos de reserva | [roomflow-reservas-ms](https://github.com/pedrobuzolin/roomflow-reservas-ms) | 8084 | `roomflow_reservas` (5435) |
+| notificacoes-ms | Consome os eventos de reserva: notificação (RabbitMQ) e análise (Kafka). Não expõe API | [roomflow-notificacoes-ms](https://github.com/pedrobuzolin/roomflow-notificacoes-ms) | — | `roomflow_notificacoes` (5436) |
 
-Portas reservadas para as próximas etapas: gateway 8080 e Eureka 8081.
+Infraestrutura: RabbitMQ (porta 5672, painel de administração em 15672) e Kafka (porta 29092 no host). Portas reservadas para as próximas etapas: gateway 8080 e Eureka 8081.
 
 ## Tecnologias
 
-Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · Docker e Docker Compose · JUnit 5 e Mockito
+Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · RabbitMQ (Spring AMQP) · Apache Kafka (Spring for Apache Kafka) · Docker e Docker Compose · JUnit 5 e Mockito
 
 ## Como rodar
 
@@ -93,13 +103,15 @@ export ROOMFLOW_GITHUB_CLIENT_ID=seu-client-id
 export ROOMFLOW_GITHUB_CLIENT_SECRET=seu-client-secret
 ```
 
+O RabbitMQ e o Kafka não pedem configuração: as credenciais do RabbitMQ (`roomflow`/`roomflow`) são de desenvolvimento e já vêm no compose.
+
 ### 3. Subir os serviços
 
 ```bash
 docker compose up --build
 ```
 
-Ao subir, o Flyway cria as tabelas de cada banco e o usuarios-ms cria o primeiro administrador. Para encerrar: `docker compose down` (acrescente `-v` para apagar os dados).
+A primeira execução baixa as imagens do RabbitMQ e do Kafka, então demora mais. Ao subir, o Flyway cria as tabelas de cada banco e o usuarios-ms cria o primeiro administrador. Para encerrar: `docker compose down` (acrescente `-v` para apagar os dados).
 
 ### Referência das variáveis
 
@@ -107,10 +119,13 @@ Os nomes precisam ser exatamente estes. Um nome diferente não é encontrado: o 
 
 | Variável | Usada por | Descrição |
 |---|---|---|
-| `DB_USER`, `DB_PASSWORD` | os três serviços e os bancos | Credenciais do PostgreSQL |
-| `JWT_SECRET` | os três serviços | Segredo de assinatura do JWT. Mínimo de 32 caracteres e **idêntico nos três serviços**. Gere um com `openssl rand -base64 48` |
+| `DB_USER`, `DB_PASSWORD` | todos os serviços e os bancos | Credenciais do PostgreSQL |
+| `JWT_SECRET` | usuarios-ms, salas-ms e reservas-ms | Segredo de assinatura do JWT. Mínimo de 32 caracteres e **idêntico nos três serviços**. Gere um com `openssl rand -base64 48` |
 | `ADMIN_EMAIL`, `ADMIN_SENHA` | usuarios-ms | Primeiro administrador, criado na subida se ainda não existir. Sem elas, nenhum admin é criado |
 | `ROOMFLOW_GITHUB_CLIENT_ID`, `ROOMFLOW_GITHUB_CLIENT_SECRET` | usuarios-ms | Credenciais do OAuth App do GitHub. Opcionais: sem elas, só o login com GitHub fica indisponível |
+| `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | RabbitMQ, reservas-ms e notificacoes-ms | Opcionais. Padrão de desenvolvimento: `roomflow` e `roomflow` |
+
+Não defina `RABBITMQ_HOST` nem `KAFKA_BOOTSTRAP_SERVERS` como variáveis do sistema. O compose já informa os endereços corretos para dentro da rede (`rabbitmq` e `kafka:9092`), e um valor global quebraria a execução dos serviços pela IDE, onde esses nomes não existem (lá valem `localhost` e `localhost:29092`).
 
 ## Autenticação e autorização
 
@@ -147,6 +162,33 @@ Sem token, ou com token inválido ou expirado, a resposta é **401**. Com token 
 
 Depois de autorizar, o navegador recebe o JSON com o token da aplicação. No primeiro acesso o usuário é criado como `USER`, identificado pelo `id` da conta GitHub, com nome do perfil (ou o *login*, se não houver nome) e e-mail `{id}+{login}@users.noreply.github.com`. O GitHub só prova a identidade: quem emite o token continua sendo o usuarios-ms, então salas e reservas não precisam saber que o login veio do GitHub.
 
+## Mensageria
+
+Ao criar uma reserva, o reservas-ms publica dois eventos **depois** de gravá-la no banco, e o notificacoes-ms os consome.
+
+| Evento | Broker | Destino | Para quê | Consumidor |
+|---|---|---|---|---|
+| `ReservaCriada` | RabbitMQ | exchange `reservas.eventos`, chave `reserva.criada`, fila `notificacoes.reserva-criada` | Processamento imediato, como notificar o usuário | Notificação |
+| `ReservaRegistrada` | Kafka | tópico `reservas.registradas` (3 partições, chave = id da sala) | Fluxo para análises e relatórios | Análise |
+
+A **fila** entrega cada mensagem a um consumidor e a remove depois de processada, o que serve a tarefas que precisam acontecer uma vez. O **tópico** é um log retido, que pode ser relido por vários grupos de consumo, o que serve a análises.
+
+Cada evento carrega `eventId`, `versao`, `ocorridoEm` e os dados da reserva. Os consumidores são **idempotentes**: o `eventId` é gravado na mesma transação do efeito, e uma entrega duplicada é ignorada. No RabbitMQ, a mensagem que falha vai para uma fila de mensagens mortas (`notificacoes.reserva-criada.dlq`) em vez de ser reentregue para sempre. Os detalhes estão nos READMEs do [reservas-ms](https://github.com/pedrobuzolin/roomflow-reservas-ms) (produtor) e do [notificacoes-ms](https://github.com/pedrobuzolin/roomflow-notificacoes-ms) (consumidor).
+
+### Para ver funcionando
+
+```bash
+docker compose logs -f reservas notificacoes
+```
+
+Crie uma reserva (exemplo abaixo). No `reservas` aparecem as duas linhas de publicação, e no `notificacoes` aparecem `[NOTIFICACAO]` e `[ANALISE]`. O painel do RabbitMQ fica em http://localhost:15672 (usuário e senha de desenvolvimento: `roomflow`). Para conferir o que foi gravado:
+
+```bash
+docker compose exec db-notificacoes sh -c 'psql -U "$POSTGRES_USER" -d roomflow_notificacoes -c "SELECT reserva_id, mensagem FROM notificacoes; SELECT sala_id, duracao_minutos FROM reservas_analitico;"'
+```
+
+Para testar a idempotência, publique duas vezes o mesmo JSON de evento na fila pelo painel do RabbitMQ. A segunda gera `já processado, ignorando a duplicata` no log, e a tabela `notificacoes` continua com uma linha só.
+
 ## Exemplo de uso
 
 ```bash
@@ -171,6 +213,7 @@ curl -X POST localhost:8084/api/v1/reservas -H "Authorization: Bearer $USER_TOKE
 
 # 5. repetir o mesmo período devolve 409. Reservar para outro usuarioId, ou criar sala
 #    com o token da Maria, devolve 403. Sem o header Authorization, 401.
+#    O passo 4 também dispara os eventos: veja os logs do reservas e do notificacoes.
 ```
 
 Sem o `jq`, copie o valor de `accessToken` da resposta do login. Os comandos estão em sintaxe bash: no Windows, rode-os no Git Bash ou no WSL, ou monte as mesmas requisições em um cliente como Postman ou Insomnia.
@@ -205,7 +248,7 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 | Conflito de horário | *Exclusion constraint* no PostgreSQL (`btree_gist`), com intervalo semiaberto `[início, fim)` considerando só reservas `ATIVA`. | No monólito, um lock pessimista no código garantia isso. A constraint garante sob concorrência no próprio banco, e reservas consecutivas (10h–10h) são permitidas. A violação vira 409 com mensagem clara. |
 | Salas disponíveis | O reservas-ms pede ao salas-ms a lista de salas ativas e subtrai as que têm reserva ativa sobrepondo o período informado. | A disponibilidade depende do período e das reservas, dados que pertencem ao reservas-ms. Um campo `status` na sala não resolveria. |
 | Criar reserva | Valida usuário e sala por HTTP síncrono. Usuário: 200 ativo, 404 inexistente ou inativo. Sala: 200 com o campo `ativa`, e o reservas-ms responde 400 se estiver inativa. | Reservas só precisam do estado atual. A sala inativa é uma regra da *operação de reservar*, então o 400 nasce no reservas-ms, não no salas-ms. |
-| Desativar sala ou usuário | Pode ser feito com reserva em andamento (ela segue até o fim). Reservas futuras serão canceladas por evento (etapa de mensageria). Reativar não restaura reservas canceladas. | Não bloqueia a operação do dono do dado. A consistência entre serviços é eventual, via eventos. |
+| Desativar sala ou usuário | Pode ser feito com reserva em andamento (ela segue até o fim). Reativar não restaura reservas canceladas. O cancelamento automático das reservas futuras ainda não existe (veja as limitações). | Não bloqueia a operação do dono do dado. O desenho previsto é um evento de desativação que o reservas-ms consome. |
 | Usuário removido | É anonimizado (e-mail e nome substituídos, inativo) em vez de apagado, e passa a responder 404. | Preserva o histórico das reservas e atende a motivação de proteção de dados (LGPD). |
 | Quem emite o token | Só o usuarios-ms. Salas e reservas são *resource servers* que validam assinatura, emissor e validade. | Um único ponto conhece as credenciais, e os outros serviços continuam sem estado e sem depender do usuarios-ms para cada requisição. |
 | Assinatura do JWT | HS256 com segredo compartilhado (`JWT_SECRET`), exigido com pelo menos 32 caracteres. | É o mais simples para um projeto com três serviços. Veja as limitações abaixo. |
@@ -214,13 +257,24 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 | Duas cadeias de filtros | O usuarios-ms tem uma cadeia só para `/oauth2/**` e `/login/oauth2/**` (com sessão curta, necessária para o `state` do OAuth2) e outra *stateless* para a API. | O fluxo OAuth2 precisa de sessão, e o restante da API não. A sessão é invalidada assim que o token é emitido. |
 | CSRF | Desligado nas cadeias da API. | A API autentica por header `Authorization` e não por cookie, então não há ataque CSRF a prevenir. |
 | Identidade do GitHub | O usuário é identificado pelo `github_id` (único), e não pelo e-mail. | O e-mail do GitHub pode ser privado ou mudar. O id é estável. |
+| Dois brokers | RabbitMQ para `ReservaCriada` e Kafka para `ReservaRegistrada`. | Ilustra os dois usos típicos: fila para processamento imediato (cada mensagem tratada uma vez) e log retido para análises (relido por vários grupos). |
+| Publicar depois de gravar | O evento só sai depois que a reserva foi confirmada no banco. | Nenhum evento sai para uma reserva que não foi salva. |
+| Idempotência | `eventId` mais a tabela `eventos_processados`, na mesma transação do efeito. | A entrega é "pelo menos uma vez". Sem isso, uma duplicata notificaria o usuário duas vezes. Se o efeito falhar, o registro volta junto e a reentrega processa de novo. |
+| Chave de partição | Id da sala. | Eventos da mesma sala ficam na mesma partição, na ordem em que foram publicados. |
+| Contrato dos eventos | Payload mínimo, com `versao`. O consumidor ignora campos desconhecidos e tem sua própria cópia do contrato. | O produtor pode acrescentar campos sem derrubar os consumidores, e os serviços não compartilham biblioteca. |
+| Mensagens com falha | RabbitMQ: vão para a fila de mensagens mortas, sem reentrega. | Uma mensagem inválida não bloqueia a fila nem é reprocessada para sempre. |
 | Versionamento | Rotas em `/api/v1` em todos os serviços. A evolução do projeto fica nas tags deste repositório. | O número na URL versiona o contrato da API, e não o projeto. |
 | Erros | `GlobalExceptionHandler` por serviço, com `ProblemDetail`. Os 401 e 403 do Spring Security passam pelo mesmo handler. | Respostas de erro iguais em todos os serviços, inclusive as de segurança. |
 | Comunicação entre serviços | URLs configuráveis por variável de ambiente (`USUARIOS_URL`, `SALAS_URL`) e timeouts de 2s para conexão e 3s para leitura. | Descoberta de serviços (Eureka) e gateway entram depois, sem mudar o código de negócio. |
 
 ## Limitações conhecidas
 
-- Desativar uma sala ou um usuário ainda **não cancela** as reservas futuras dele. Isso depende da etapa de mensageria.
+- Desativar uma sala ou um usuário **não cancela** as reservas futuras dele. O desenho previsto é publicar um evento de desativação (por exemplo, `SalaDesativada` e `UsuarioDesativado`) que o reservas-ms consome, o que ainda não foi implementado.
+- A publicação dos eventos é "melhor esforço". Se o broker estiver fora do ar, a reserva é criada mesmo assim e o evento é perdido (o erro vai para o log). A solução completa é o padrão *Transactional Outbox*, que grava o evento no banco junto com a reserva e o envia depois.
+- A fila do RabbitMQ é declarada pelo notificacoes-ms. Se ele nunca tiver subido, não há fila ligada à exchange e as mensagens de `ReservaCriada` são descartadas. No compose, os dois sobem juntos, então isso só importa ao rodar os serviços separados.
+- No Kafka, mensagens que falham repetidamente são registradas em log e puladas (não há fila de mensagens mortas para ele).
+- O envio da notificação é simulado (log e registro no banco), sem e-mail real.
+- As credenciais do RabbitMQ no compose são de desenvolvimento.
 - O segredo do JWT é simétrico e compartilhado: qualquer serviço que o conheça conseguiria assinar tokens. Com chave assimétrica (RS256), só o usuarios-ms assinaria e os outros apenas verificariam.
 - Não há *refresh token* nem *logout*. O token vale 60 minutos e não pode ser revogado, inclusive se o usuário for anonimizado nesse intervalo.
 - Não há limite de tentativas no login (*rate limit*).
@@ -229,17 +283,17 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 - A anonimização troca nome e e-mail, mas mantém `senha_hash` e `github_id` no registro. O usuário inativo não consegue mais entrar.
 - Se usuarios-ms ou salas-ms estiver fora do ar, criar reserva responde 503. Não há retry nem *circuit breaker*.
 - A lista de salas disponíveis é paginada em memória no reservas-ms, porque a lista de salas vem de outro serviço. Atende bem a volumes pequenos.
-- A sobreposição de horários é validada na constraint do banco. Ainda não há teste automatizado contra um PostgreSQL real.
+- A sobreposição de horários e a mensageria dependem de PostgreSQL, RabbitMQ e Kafka reais, e ainda não há teste automatizado contra eles.
 
 ## Roadmap
 
 - [x] **Etapa 1** (`v1.0.0`): três microsserviços com banco próprio, REST, comunicação síncrona e Docker Compose
 - [x] **Etapa 2** (`v2.0.0`): Spring Security com perfis ADMIN e USER, JWT e regra de dono
 - [x] **Etapa 3** (`v2.0.0`): autenticação externa com login pelo GitHub
-- [ ] **Etapa 4:** mensageria: evento `ReservaCriada` (RabbitMQ) e `ReservaRegistrada` (Kafka), com idempotência por `eventId`
+- [x] **Etapa 4** (`v3.0.0`): mensageria com RabbitMQ (`ReservaCriada`) e Kafka (`ReservaRegistrada`), com idempotência por `eventId`
 - [ ] **Etapa 5:** testes de integração com Testcontainers
 - [ ] **Etapa 6:** documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
-- [ ] Extras: Eureka e API Gateway
+- [ ] Extras: cancelamento automático por desativação (eventos), Transactional Outbox, Eureka e API Gateway
 
 ## Testes
 
@@ -248,6 +302,8 @@ Cada serviço tem testes unitários (JUnit 5 e Mockito) e testes de controller (
 ```bash
 ./mvnw test
 ```
+
+Os testes não sobem os brokers: nos testes de service, o publicador de eventos é simulado. A integração real com o PostgreSQL, o RabbitMQ e o Kafka será coberta na etapa de Testcontainers.
 
 ## Autor
 
