@@ -7,3 +7,6 @@
 [submodule "reservas-ms"]
 	path = reservas-ms
 	url = https://github.com/pedrobuzolin/roomflow-reservas-ms.git
+[submodule "notificacoes-ms"]
+	path = notificacoes-ms
+	url = https://github.com/pedrobuzolin/roomflow-notificacoes-ms
