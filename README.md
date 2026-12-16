@@ -2,7 +2,7 @@
 
 API de reserva de salas, migrada de um [monólito](https://github.com/pedrobuzolin/roomflow) para uma arquitetura de microsserviços com Java e Spring Boot. Cada serviço tem seu próprio repositório e seu próprio banco, e este repositório central reúne todos como submódulos e sobe o conjunto com um único comando.
 
-A API é protegida com **Spring Security e JWT**, com perfis `ADMIN` e `USER`, regra de "dono do recurso" e login por senha ou com **GitHub (OAuth2)**. A criação de reservas publica **eventos assíncronos** no **RabbitMQ** e no **Kafka**, consumidos por um serviço próprio com idempotência por `eventId`.
+A API é protegida com **Spring Security e JWT**, com perfis `ADMIN` e `USER`, regra de "dono do recurso" e login por senha ou com **GitHub (OAuth2)**. A criação de reservas publica **eventos assíncronos** no **RabbitMQ** e no **Kafka**, consumidos por um serviço próprio com idempotência por `eventId`. Os testes de integração rodam contra PostgreSQL, RabbitMQ e Kafka reais, em containers (Testcontainers).
 
 ## Arquitetura
 
@@ -48,7 +48,7 @@ Infraestrutura: RabbitMQ (porta 5672, painel de administração em 15672) e Kafk
 
 ## Tecnologias
 
-Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · RabbitMQ (Spring AMQP) · Apache Kafka (Spring for Apache Kafka) · Docker e Docker Compose · JUnit 5 e Mockito
+Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · RabbitMQ (Spring AMQP) · Apache Kafka (Spring for Apache Kafka) · Docker e Docker Compose · JUnit 5, Mockito e Testcontainers
 
 ## Como rodar
 
@@ -263,6 +263,7 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 | Chave de partição | Id da sala. | Eventos da mesma sala ficam na mesma partição, na ordem em que foram publicados. |
 | Contrato dos eventos | Payload mínimo, com `versao`. O consumidor ignora campos desconhecidos e tem sua própria cópia do contrato. | O produtor pode acrescentar campos sem derrubar os consumidores, e os serviços não compartilham biblioteca. |
 | Mensagens com falha | RabbitMQ: vão para a fila de mensagens mortas, sem reentrega. | Uma mensagem inválida não bloqueia a fila nem é reprocessada para sempre. |
+| Testes de integração | Testcontainers com PostgreSQL, RabbitMQ e Kafka reais, em classes `*IT` que rodam no `./mvnw verify`. Cada serviço sobe containers descartáveis e aplica as migrations do zero. | Prova o que os testes com mocks não alcançam: a constraint contra o banco, a concorrência, o contrato dos eventos e a idempotência. Um banco de teste fixo teria estado entre execuções e risco de apagar dados reais. |
 | Versionamento | Rotas em `/api/v1` em todos os serviços. A evolução do projeto fica nas tags deste repositório. | O número na URL versiona o contrato da API, e não o projeto. |
 | Erros | `GlobalExceptionHandler` por serviço, com `ProblemDetail`. Os 401 e 403 do Spring Security passam pelo mesmo handler. | Respostas de erro iguais em todos os serviços, inclusive as de segurança. |
 | Comunicação entre serviços | URLs configuráveis por variável de ambiente (`USUARIOS_URL`, `SALAS_URL`) e timeouts de 2s para conexão e 3s para leitura. | Descoberta de serviços (Eureka) e gateway entram depois, sem mudar o código de negócio. |
@@ -283,7 +284,6 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 - A anonimização troca nome e e-mail, mas mantém `senha_hash` e `github_id` no registro. O usuário inativo não consegue mais entrar.
 - Se usuarios-ms ou salas-ms estiver fora do ar, criar reserva responde 503. Não há retry nem *circuit breaker*.
 - A lista de salas disponíveis é paginada em memória no reservas-ms, porque a lista de salas vem de outro serviço. Atende bem a volumes pequenos.
-- A sobreposição de horários e a mensageria dependem de PostgreSQL, RabbitMQ e Kafka reais, e ainda não há teste automatizado contra eles.
 
 ## Roadmap
 
@@ -291,19 +291,42 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 - [x] **Etapa 2** (`v2.0.0`): Spring Security com perfis ADMIN e USER, JWT e regra de dono
 - [x] **Etapa 3** (`v2.0.0`): autenticação externa com login pelo GitHub
 - [x] **Etapa 4** (`v3.0.0`): mensageria com RabbitMQ (`ReservaCriada`) e Kafka (`ReservaRegistrada`), com idempotência por `eventId`
-- [ ] **Etapa 5:** testes de integração com Testcontainers
+- [x] **Etapa 5** (`v4.0.0`): testes de integração com Testcontainers (PostgreSQL, RabbitMQ e Kafka reais)
 - [ ] **Etapa 6:** documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
 - [ ] Extras: cancelamento automático por desativação (eventos), Transactional Outbox, Eureka e API Gateway
 
 ## Testes
 
-Cada serviço tem testes unitários (JUnit 5 e Mockito) e testes de controller (`@WebMvcTest`, com tokens simulados). Dentro da pasta do serviço:
+Cada serviço tem dois níveis de teste, dentro da pasta dele:
 
-```bash
-./mvnw test
-```
+- **Unitários e de controller** (JUnit 5, Mockito e `@WebMvcTest`, com tokens simulados). Rodam sem Docker:
 
-Os testes não sobem os brokers: nos testes de service, o publicador de eventos é simulado. A integração real com o PostgreSQL, o RabbitMQ e o Kafka será coberta na etapa de Testcontainers.
+  ```bash
+  ./mvnw test
+  ```
+
+- **Integração**, com [Testcontainers](https://testcontainers.com/). Sobem PostgreSQL, RabbitMQ e Kafka reais em containers e ficam em classes `*IT`. Precisam do Docker aberto e rodam junto com os unitários:
+
+  ```bash
+  ./mvnw verify
+  ```
+
+| Serviço | Unitários e de controller | Integração |
+|---|---|---|
+| usuarios-ms | 43 | 8 |
+| salas-ms | 39 | 3 |
+| reservas-ms | 60 | 11 |
+| notificacoes-ms | 0 | 6 |
+| **Total** | **142** | **28** |
+
+Os testes de integração provam o que os unitários não alcançam:
+
+- **reservas-ms:** a *exclusion constraint* rejeita períodos que se cruzam e aceita reservas consecutivas. Com 10 requisições simultâneas pela mesma sala, só uma reserva é criada. Os eventos publicados no RabbitMQ e no Kafka têm o contrato esperado.
+- **notificacoes-ms:** os consumidores gravam o efeito, ignoram duplicatas pelo `eventId`, enviam mensagens inválidas para a DLQ e desfazem o registro de idempotência quando o efeito falha.
+- **usuarios-ms:** cadastro, login, emissão e validação do JWT, perfis e regra de dono, contra a API e um banco reais.
+- **salas-ms:** as migrations contra o mapeamento do Hibernate e a consulta de salas ativas.
+
+Os testes de integração têm configuração própria (`src/test/resources/application-integration.properties`) e não usam o compose nem as variáveis de ambiente do sistema.
 
 ## Autor
 
