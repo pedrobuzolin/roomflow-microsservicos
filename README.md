@@ -1,5 +1,7 @@
 # Roomflow — Microsserviços
 
+[![API tests](https://github.com/pedrobuzolin/roomflow-microsservicos/actions/workflows/api-tests.yml/badge.svg)](https://github.com/pedrobuzolin/roomflow-microsservicos/actions/workflows/api-tests.yml)
+
 API de reserva de salas, migrada de um [monólito](https://github.com/pedrobuzolin/roomflow) para uma arquitetura de microsserviços com Java e Spring Boot. Cada serviço tem seu próprio repositório e seu próprio banco, e este repositório central reúne todos como submódulos e sobe o conjunto com um único comando.
 
 A API é protegida com **Spring Security e JWT**, com perfis `ADMIN` e `USER`, regra de "dono do recurso" e login por senha ou com **GitHub (OAuth2)**. A criação de reservas publica **eventos assíncronos** no **RabbitMQ** e no **Kafka**, consumidos por um serviço próprio com idempotência por `eventId`. Os testes de integração rodam contra PostgreSQL, RabbitMQ e Kafka reais, em containers (Testcontainers).
@@ -48,7 +50,7 @@ Infraestrutura: RabbitMQ (porta 5672, painel de administração em 15672) e Kafk
 
 ## Tecnologias
 
-Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · RabbitMQ (Spring AMQP) · Apache Kafka (Spring for Apache Kafka) · Docker e Docker Compose · JUnit 5, Mockito e Testcontainers
+Java 26 · Spring Boot 4.1 · Spring Data JPA · Spring Security (OAuth2 Resource Server e OAuth2 Client) · JWT (HS256) · BCrypt · Flyway · PostgreSQL 17 · OpenFeign · RabbitMQ (Spring AMQP) · Apache Kafka (Spring for Apache Kafka) · Docker e Docker Compose · JUnit 5, Mockito e Testcontainers · springdoc-openapi (Swagger UI) · REST Assured · GitHub Actions
 
 ## Como rodar
 
@@ -189,6 +191,18 @@ docker compose exec db-notificacoes sh -c 'psql -U "$POSTGRES_USER" -d roomflow_
 
 Para testar a idempotência, publique duas vezes o mesmo JSON de evento na fila pelo painel do RabbitMQ. A segunda gera `já processado, ignorando a duplicata` no log, e a tabela `notificacoes` continua com uma linha só.
 
+## Documentação da API
+
+Cada serviço publica a própria documentação OpenAPI, sem exigir token:
+
+| Serviço | Swagger UI | JSON OpenAPI |
+|---|---|---|
+| usuarios-ms | http://localhost:8082/swagger-ui.html | http://localhost:8082/v3/api-docs |
+| salas-ms | http://localhost:8083/swagger-ui.html | http://localhost:8083/v3/api-docs |
+| reservas-ms | http://localhost:8084/swagger-ui.html | http://localhost:8084/v3/api-docs |
+
+Para testar rotas protegidas: faça login em `POST /api/v1/auth/login`, copie o `accessToken`, clique em **Authorize** e cole o token, sem a palavra `Bearer`.
+
 ## Exemplo de uso
 
 ```bash
@@ -264,6 +278,8 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 | Contrato dos eventos | Payload mínimo, com `versao`. O consumidor ignora campos desconhecidos e tem sua própria cópia do contrato. | O produtor pode acrescentar campos sem derrubar os consumidores, e os serviços não compartilham biblioteca. |
 | Mensagens com falha | RabbitMQ: vão para a fila de mensagens mortas, sem reentrega. | Uma mensagem inválida não bloqueia a fila nem é reprocessada para sempre. |
 | Testes de integração | Testcontainers com PostgreSQL, RabbitMQ e Kafka reais, em classes `*IT` que rodam no `./mvnw verify`. Cada serviço sobe containers descartáveis e aplica as migrations do zero. | Prova o que os testes com mocks não alcançam: a constraint contra o banco, a concorrência, o contrato dos eventos e a idempotência. Um banco de teste fixo teria estado entre execuções e risco de apagar dados reais. |
+| Documentação | OpenAPI gerada pelo springdoc em cada serviço, pública. O esquema Bearer vale para todas as rotas, e login e cadastro o removem. | A documentação só descreve a API, e o botão Authorize leva o token para as chamadas feitas pela página. Gerada do código, ela não se desatualiza. |
+| Testes de API | Projeto `api-tests/` neste repositório, com REST Assured, rodado contra o compose. | Os `*IT` provam o comportamento por dentro. Estes provam o que um cliente enxerga, passando pelos três serviços reais e pelo repasse do token. |
 | Versionamento | Rotas em `/api/v1` em todos os serviços. A evolução do projeto fica nas tags deste repositório. | O número na URL versiona o contrato da API, e não o projeto. |
 | Erros | `GlobalExceptionHandler` por serviço, com `ProblemDetail`. Os 401 e 403 do Spring Security passam pelo mesmo handler. | Respostas de erro iguais em todos os serviços, inclusive as de segurança. |
 | Comunicação entre serviços | URLs configuráveis por variável de ambiente (`USUARIOS_URL`, `SALAS_URL`) e timeouts de 2s para conexão e 3s para leitura. | Descoberta de serviços (Eureka) e gateway entram depois, sem mudar o código de negócio. |
@@ -284,6 +300,8 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 - A anonimização troca nome e e-mail, mas mantém `senha_hash` e `github_id` no registro. O usuário inativo não consegue mais entrar.
 - Se usuarios-ms ou salas-ms estiver fora do ar, criar reserva responde 503. Não há retry nem *circuit breaker*.
 - A lista de salas disponíveis é paginada em memória no reservas-ms, porque a lista de salas vem de outro serviço. Atende bem a volumes pequenos.
+- Cada serviço tem o próprio Swagger UI. Sem gateway, não há uma página única de documentação.
+- Os testes de API não verificam o resultado dos consumidores de mensagens, que não têm API. Isso é coberto pelos testes de integração do notificacoes-ms.
 
 ## Roadmap
 
@@ -292,7 +310,7 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 - [x] **Etapa 3** (`v2.0.0`): autenticação externa com login pelo GitHub
 - [x] **Etapa 4** (`v3.0.0`): mensageria com RabbitMQ (`ReservaCriada`) e Kafka (`ReservaRegistrada`), com idempotência por `eventId`
 - [x] **Etapa 5** (`v4.0.0`): testes de integração com Testcontainers (PostgreSQL, RabbitMQ e Kafka reais)
-- [ ] **Etapa 6:** documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
+- [x] **Etapa 6** (`v4.0.0`): documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
 - [ ] Extras: cancelamento automático por desativação (eventos), Transactional Outbox, Eureka e API Gateway
 
 ## Testes
@@ -327,6 +345,22 @@ Os testes de integração provam o que os unitários não alcançam:
 - **salas-ms:** as migrations contra o mapeamento do Hibernate e a consulta de salas ativas.
 
 Os testes de integração têm configuração própria (`src/test/resources/application-integration.properties`) e não usam o compose nem as variáveis de ambiente do sistema.
+
+### Testes de API
+
+A pasta `api-tests/` tem 45 testes feitos com [REST Assured](https://rest-assured.io/) que rodam **contra os serviços no ar**, como um cliente de verdade, só por HTTP. Eles passam pelos três serviços ao mesmo tempo (o reservas-ms chama o usuarios-ms e o salas-ms, repassando o token) e cobrem autenticação, perfis, salas, reservas, regra de dono e a documentação OpenAPI.
+
+É um projeto Maven separado, que não faz parte de nenhum serviço. Com o compose no ar (`docker compose up --build -d`) e as variáveis `ADMIN_EMAIL` e `ADMIN_SENHA` definidas (as mesmas do compose):
+
+```bash
+mvn -f api-tests/pom.xml test
+```
+
+As URLs dos serviços podem ser trocadas com `USUARIOS_URL`, `SALAS_URL` e `RESERVAS_URL`. Cada teste cria os próprios dados (e-mail e sala), então podem rodar mais de uma vez contra o mesmo ambiente.
+
+### Integração contínua
+
+Cada serviço tem um workflow no GitHub Actions que roda `mvn verify` (testes unitários e de integração) a cada push. Este repositório tem outro, que sobe o compose inteiro, espera os serviços publicarem a documentação e roda os testes de API.
 
 ## Autor
 
