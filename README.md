@@ -310,8 +310,7 @@ Erros seguem o padrão `ProblemDetail` (RFC 9457):
 - [x] **Etapa 3** (`v2.0.0`): autenticação externa com login pelo GitHub
 - [x] **Etapa 4** (`v3.0.0`): mensageria com RabbitMQ (`ReservaCriada`) e Kafka (`ReservaRegistrada`), com idempotência por `eventId`
 - [x] **Etapa 5** (`v4.0.0`): testes de integração com Testcontainers (PostgreSQL, RabbitMQ e Kafka reais)
-- [x] **Etapa 6** (`v4.0.0`): documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
-- [ ] Extras: cancelamento automático por desativação (eventos), Transactional Outbox, Eureka e API Gateway
+- [x] **Etapa 6** (`v5.0.0`): documentação OpenAPI/Swagger, testes de API e pipeline no GitHub Actions
 
 ## Testes
 
